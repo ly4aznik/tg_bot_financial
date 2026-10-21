@@ -254,3 +254,106 @@ async def test_new_expense_keeps_previous_message(tmp_path: Path) -> None:
     query.edit_message_text.assert_not_awaited()
     query.message.reply_text.assert_awaited_once()
     assert context.user_data["expense_draft_v2"]["step"] == "date"
+
+
+@pytest.mark.parametrize("category", list(ExpenseType))
+def test_inline_expense_supports_every_category(tmp_path: Path, category: ExpenseType) -> None:
+    fields = build_bot(tmp_path)._parse_inline_expense(
+        f"19.10.2026 350 Описание с пробелами {category.value.upper()}"
+    )
+    assert fields == {
+        "expense_date": "2026-10-19", "expense_amount": "350",
+        "expense_description": "описание с пробелами", "expense_type": category.value,
+    }
+
+
+def test_inline_short_date_uses_current_year(tmp_path: Path) -> None:
+    from datetime import datetime
+    bot = build_bot(tmp_path)
+    fields = bot._parse_inline_expense("19.10 350 Обед в кафе Обед")
+    assert fields["expense_date"] == f"{datetime.now(bot._timezone).year}-10-19"
+
+
+@pytest.mark.parametrize("text", [
+    "19.10", "31.02.2026 350 Обед в кафе Обед",
+    "19.10.2026 0 Обед в кафе Обед", "19.10.2026 -1 Обед в кафе Обед",
+    "19.10.2026 3.50 Обед в кафе Обед", "19.10.2026 350 я Обед",
+    "19.10.2026 350 Обед", "19.10.2026 350 Обед в кафе Несуществующая",
+])
+def test_inline_invalid_fields(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError):
+        build_bot(tmp_path)._parse_inline_expense(text)
+
+
+@pytest.mark.asyncio
+async def test_inline_add_can_be_confirmed_and_saved(tmp_path: Path) -> None:
+    bot = build_bot(tmp_path)
+    context = SimpleNamespace(user_data={})
+    message = fake_message("/add@expense_bot 19.10.2026 350 Обед в кафе Обед")
+    update = SimpleNamespace(message=message, effective_user=message.from_user,
+                             effective_chat=SimpleNamespace(id=100))
+    await bot.add(update, context)
+    draft = context.user_data["expense_draft_v2"]
+    assert draft["step"] == "summary"
+    assert "Проверь расход" in message.reply_text.call_args.args[0]
+    query = fake_query(f"e2:save:{draft['flow_id']}")
+    update.callback_query = query
+    await bot.handle_callback(update, context)
+    records = bot._service._repository.records
+    assert len(records) == 1
+    assert records[0].expense_description == "обед в кафе"
+    assert records[0].expense_type == ExpenseType.LUNCH
+    assert "expense_draft_v2" not in context.user_data
+
+
+@pytest.mark.asyncio
+async def test_invalid_inline_add_preserves_existing_draft(tmp_path: Path) -> None:
+    bot = build_bot(tmp_path)
+    draft = bot._new_draft()
+    context = SimpleNamespace(user_data={"expense_draft_v2": draft})
+    message = fake_message("/add 31.02.2026 350 Обед в кафе Обед")
+    await bot.add(SimpleNamespace(message=message, effective_user=message.from_user), context)
+    assert context.user_data["expense_draft_v2"] is draft
+    assert "Формат:" in message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_bare_add_still_starts_date_selection(tmp_path: Path) -> None:
+    bot = build_bot(tmp_path)
+    context = SimpleNamespace(user_data={})
+    message = fake_message("/add")
+    update = SimpleNamespace(message=message, effective_user=message.from_user,
+                             effective_chat=SimpleNamespace(id=100))
+    await bot.add(update, context)
+    assert context.user_data["expense_draft_v2"]["step"] == "date"
+    assert message.reply_text.call_args.args[0] == "Выбери дату траты:"
+
+
+@pytest.mark.parametrize(("word", "expected"), [
+    ("сегодня", "2026-01-01"), ("СЕГОДНЯ", "2026-01-01"),
+    ("вчера", "2025-12-31"), ("Вчера", "2025-12-31"),
+])
+def test_inline_relative_dates_use_bot_timezone(tmp_path: Path, monkeypatch, word: str, expected: str) -> None:
+    from datetime import datetime
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == ZoneInfo("Europe/Moscow")
+            return cls(2026, 1, 1, 0, 30, tzinfo=tz)
+
+    monkeypatch.setattr("expense_bot.bot.datetime", FixedDatetime)
+    fields = build_bot(tmp_path)._parse_inline_expense(f"{word} 350 Обед в кафе Обед")
+    assert fields["expense_date"] == expected
+
+
+@pytest.mark.asyncio
+async def test_expired_callback_does_not_process_action(tmp_path: Path) -> None:
+    from telegram.error import BadRequest
+    bot = build_bot(tmp_path)
+    query = fake_query("e2:new")
+    query.answer.side_effect = BadRequest("Query is too old and response timeout expired or query id is invalid")
+    context = SimpleNamespace(user_data={})
+    await bot.handle_callback(SimpleNamespace(callback_query=query), context)
+    assert context.user_data == {}
+    assert "устарело" in query.message.reply_text.call_args.args[0]

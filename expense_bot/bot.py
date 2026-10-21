@@ -127,17 +127,72 @@ class ExpenseTelegramBot:
         if not update.message:
             return
         await update.message.reply_text(
-            "Бот учёта расходов 2.0. Данные заполняются пошагово и сохраняются в SQLite.",
+            "Бот учёта расходов 2.0. Используй /add для пошагового ввода или одной строкой:\n"
+            "/add 19.10.2026 350 Обед в кафе Обед\n"
+            "Категории: /categories. Перед сохранением можно проверить и изменить данные.",
             reply_markup=self._start_markup(),
         )
 
     async def add(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.message or not update.effective_user:
             return
+        parts = (update.message.text or "").split(maxsplit=1)
+        fields = None
+        if len(parts) == 2:
+            try:
+                fields = self._parse_inline_expense(parts[1])
+            except ValueError as exc:
+                await update.message.reply_text(
+                    f"{exc}\n\nФормат: /add ДД.ММ.ГГГГ сумма описание категория\n"
+                    "Например: /add 19.10.2026 350 Обед в кафе Обед\n"
+                    "Можно указать сегодня, вчера или ДД.ММ (текущий год). Категории: /categories."
+                )
+                return
         draft = self._new_draft()
+        if fields is not None:
+            draft.update(fields, step="summary")
         context.user_data[DRAFT_KEY] = draft
         self._audit("expense_started", update, flow_id=draft["flow_id"])
-        await update.message.reply_text("Выбери дату траты:", reply_markup=self._date_markup(draft["flow_id"]))
+        if fields is not None:
+            await update.message.reply_text(self._summary(draft), reply_markup=self._summary_markup(draft["flow_id"]))
+        else:
+            await update.message.reply_text("Выбери дату траты:", reply_markup=self._date_markup(draft["flow_id"]))
+
+    def _parse_inline_expense(self, text: str) -> dict[str, str]:
+        parts = text.split(maxsplit=2)
+        if len(parts) != 3:
+            raise ValueError("Укажи дату, сумму, описание и категорию.")
+        date_text, amount_text, remainder = parts
+        today = datetime.now(self._timezone).date()
+        try:
+            if date_text.casefold() == "сегодня":
+                expense_date = today
+            elif date_text.casefold() == "вчера":
+                expense_date = today - timedelta(days=1)
+            else:
+                expense_date = (
+                    parse_manual_date(date_text, today.year)
+                    if date_text.count(".") == 1
+                    else datetime.strptime(date_text, "%d.%m.%Y").date()
+                )
+        except ValueError as exc:
+            raise ValueError("Введи сегодня, вчера или существующую дату в формате ДД.ММ или ДД.ММ.ГГГГ.") from exc
+        amount = ExpenseRecord.validate_expense_amount(ExpenseRecord.parse_expense_amount(amount_text))
+        # Match complete category names at the end, including names with spaces.
+        words = remainder.split()
+        for category in sorted(ExpenseType, key=lambda item: len(item.value), reverse=True):
+            category_words = category.value.split()
+            if [word.casefold() for word in words[-len(category_words):]] == [
+                word.casefold() for word in category_words
+            ]:
+                description = ExpenseRecord.validate_expense_description(" ".join(words[:-len(category_words)]))
+                return {
+                    "expense_date": expense_date.isoformat(),
+                    "expense_amount": str(amount),
+                    "expense_description": description,
+                    "expense_type": category.value,
+                }
+        raise ValueError("Категория не найдена. Укажи полное название в конце строки; список: /categories.")
 
     async def cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         draft = self._draft(context)
@@ -349,7 +404,14 @@ class ExpenseTelegramBot:
         query = update.callback_query
         if not query or not query.data:
             return
-        await query.answer()
+        try:
+            await query.answer()
+        except BadRequest as exc:
+            if "query is too old" not in str(exc).lower() and "query id is invalid" not in str(exc).lower():
+                raise
+            if query.message:
+                await query.message.reply_text("Нажатие устарело. Повтори команду или используй /add для нового расхода.")
+            return
         parts = query.data.split(":")
         action = parts[1] if len(parts) > 1 else ""
         if action == "edit_last":

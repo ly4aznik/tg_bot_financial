@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Any
 
 import httpx
+from telegram.error import TimedOut
 from telegram.ext import Application
 from telegram.request import HTTPXRequest
 
@@ -37,7 +38,12 @@ class MonitoredPollingRequest(HTTPXRequest):
         self.last_success_monotonic = monotonic()
 
     async def do_request(self, *args: Any, **kwargs: Any) -> tuple[int, bytes]:
-        result = await super().do_request(*args, **kwargs)
+        try:
+            # HTTPX timeouts cover individual I/O operations, not the entire
+            # proxy request. Cancel a stuck poll before it exhausts the pool.
+            result = await asyncio.wait_for(super().do_request(*args, **kwargs), timeout=45.0)
+        except asyncio.TimeoutError as exc:
+            raise TimedOut("Telegram polling exceeded the 45-second request deadline") from exc
         self.last_success_monotonic = monotonic()
         return result
 
