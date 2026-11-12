@@ -749,7 +749,7 @@ class ExpenseTelegramBot:
             value for value in reversed(trend.current_cumulative) if value is not None
         )
         average_today = trend.average_cumulative[today.day - 1]
-        difference = current_total - average_today
+        difference = average_today - current_total
         sign = "+" if difference > 0 else ""
         caption = (
             f"На {today:%d.%m.%Y}: {current_total:,.0f}\n"
