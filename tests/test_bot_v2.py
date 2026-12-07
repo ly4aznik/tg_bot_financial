@@ -178,9 +178,9 @@ async def test_complete_manual_workflow(tmp_path: Path) -> None:
     message = fake_message()
 
     draft["step"] = "custom_date"
-    await bot._accept_custom_date(message, draft, "31.12")
+    await bot._accept_custom_date(message, draft, "5")
     assert draft["step"] == "amount"
-    assert draft["expense_date"].endswith("-12-31")
+    assert draft["expense_date"].endswith("-05")
 
     await bot._accept_amount(message, draft, "1250")
     assert draft["step"] == "description"
@@ -332,8 +332,9 @@ async def test_bare_add_still_starts_date_selection(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("word", "expected"), [
     ("сегодня", "2026-01-01"), ("СЕГОДНЯ", "2026-01-01"),
     ("вчера", "2025-12-31"), ("Вчера", "2025-12-31"),
+    ("5", "2026-01-05"),
 ])
-def test_inline_relative_dates_use_bot_timezone(tmp_path: Path, monkeypatch, word: str, expected: str) -> None:
+def test_inline_dates_with_default_parts_use_bot_timezone(tmp_path: Path, monkeypatch, word: str, expected: str) -> None:
     from datetime import datetime
 
     class FixedDatetime(datetime):

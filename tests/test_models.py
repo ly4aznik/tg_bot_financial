@@ -34,14 +34,17 @@ def test_invalid_amount_keeps_validation_strict(raw: str) -> None:
         make_record(expense_amount=raw)
 
 
-def test_manual_date_uses_supplied_current_year() -> None:
-    assert parse_manual_date("31.12", 2026) == date(2026, 12, 31)
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("5", date(2026, 2, 5)), ("05", date(2026, 2, 5)), ("31.12", date(2026, 12, 31)),
+])
+def test_manual_date_uses_current_month_and_year_for_missing_parts(raw: str, expected: date) -> None:
+    assert parse_manual_date(raw, date(2026, 2, 1)) == expected
 
 
-@pytest.mark.parametrize("raw", ["31.02", "1/2", "2026-02-01", ""])
+@pytest.mark.parametrize("raw", ["31.02", "29", "0", "1/2", "2026-02-01", ""])
 def test_invalid_manual_date(raw: str) -> None:
     with pytest.raises(ValueError):
-        parse_manual_date(raw, 2026)
+        parse_manual_date(raw, date(2026, 2, 1))
 
 
 def test_description_is_required() -> None:

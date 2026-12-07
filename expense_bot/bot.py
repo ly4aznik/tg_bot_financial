@@ -34,12 +34,15 @@ SUMMARY_LABELS = {
 }
 
 
-def parse_manual_date(value: str, year: int) -> date:
-    """Parse DD.MM using the explicitly supplied current year."""
+def parse_manual_date(value: str, today: date) -> date:
+    """Parse DD or DD.MM using the supplied current date for missing parts."""
+    value = value.strip()
+    if "." not in value:
+        value = f"{value}.{today.month}"
     try:
-        return datetime.strptime(f"{value.strip()}.{year}", "%d.%m.%Y").date()
+        return datetime.strptime(f"{value}.{today.year}", "%d.%m.%Y").date()
     except ValueError as exc:
-        raise ValueError("Введи существующую дату в формате ДД.ММ, например 05.09.") from exc
+        raise ValueError("Введи существующую дату в формате ДД или ДД.ММ, например 5 или 05.09.") from exc
 
 
 class ExpenseTelegramBot:
@@ -128,7 +131,8 @@ class ExpenseTelegramBot:
             return
         await update.message.reply_text(
             "Бот учёта расходов 2.0. Используй /add для пошагового ввода или одной строкой:\n"
-            "/add 19.10.2026 350 Обед в кафе Обед\n"
+            "/add 5 350 Обед в кафе Обед\n"
+            "Если указать только день, месяц и год будут текущими.\n"
             "Категории: /categories. Перед сохранением можно проверить и изменить данные.",
             reply_markup=self._start_markup(),
         )
@@ -143,9 +147,9 @@ class ExpenseTelegramBot:
                 fields = self._parse_inline_expense(parts[1])
             except ValueError as exc:
                 await update.message.reply_text(
-                    f"{exc}\n\nФормат: /add ДД.ММ.ГГГГ сумма описание категория\n"
-                    "Например: /add 19.10.2026 350 Обед в кафе Обед\n"
-                    "Можно указать сегодня, вчера или ДД.ММ (текущий год). Категории: /categories."
+                    f"{exc}\n\nФормат: /add дата сумма описание категория\n"
+                    "Например: /add 5 350 Обед в кафе Обед\n"
+                    "Если указать только день, месяц и год будут текущими. Категории: /categories."
                 )
                 return
         draft = self._new_draft()
@@ -171,12 +175,12 @@ class ExpenseTelegramBot:
                 expense_date = today - timedelta(days=1)
             else:
                 expense_date = (
-                    parse_manual_date(date_text, today.year)
-                    if date_text.count(".") == 1
+                    parse_manual_date(date_text, today)
+                    if date_text.count(".") <= 1
                     else datetime.strptime(date_text, "%d.%m.%Y").date()
                 )
         except ValueError as exc:
-            raise ValueError("Введи сегодня, вчера или существующую дату в формате ДД.ММ или ДД.ММ.ГГГГ.") from exc
+            raise ValueError("Введи сегодня, вчера или существующую дату в формате ДД, ДД.ММ или ДД.ММ.ГГГГ.") from exc
         amount = ExpenseRecord.validate_expense_amount(ExpenseRecord.parse_expense_amount(amount_text))
         # Match complete category names at the end, including names with spaces.
         words = remainder.split()
@@ -488,7 +492,11 @@ class ExpenseTelegramBot:
             draft["expense_date"] = (today - timedelta(days=1)).isoformat()
         elif choice == "custom":
             draft["step"] = "custom_date"
-            await self._edit(query, "Введи дату в формате ДД.ММ. Год будет текущим.")
+            await self._edit(
+                query,
+                "Введи день, например 5, или дату в формате ДД.ММ, например 05.09. "
+                "Пропущенные месяц и год будут текущими.",
+            )
             return
         else:
             return
@@ -497,7 +505,7 @@ class ExpenseTelegramBot:
 
     async def _accept_custom_date(self, message: Message, draft: dict[str, Any], text: str) -> None:
         try:
-            parsed = parse_manual_date(text, datetime.now(self._timezone).year)
+            parsed = parse_manual_date(text, datetime.now(self._timezone).date())
         except ValueError as exc:
             await message.reply_text(str(exc))
             return
